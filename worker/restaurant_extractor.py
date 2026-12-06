@@ -84,7 +84,7 @@ _PROMPT_BODY = """다음은 유튜브 영상의 제목, 설명, 자막입니다.
 - timestamp_seconds: 해당 가게가 처음 언급되는 시점(초), 정수. 자막의 [H:MM:SS] 또는 [MM:SS]를 초로 바꾼다
 - visited: 유튜버가 그 가게에 **직접 가서** 먹었으면 true. 배달·포장·택배로 받아 먹었거나 이름만 언급했으면 false
 - menu: 실제로 먹은 메뉴와 양 (예: "육전 3인분, 물냉면"). 모르면 ""
-- price: 영상에서 말한 가격만 (예: "육전 1인분 15,000원"). 말하지 않았으면 "" — 추측 금지
+- price: 영상에서 말한 메뉴판 가격만 (예: "육전 1인분 15,000원"). 말하지 않았으면 "" — 추측 금지. 유튜버가 먹은 총액·계산 금액·여러 명 합계·"총 얼마 나왔다"는 절대 적지 않는다(손님이 1인 가격으로 오해한다, 12/6 가게 항의). 여러 인분을 시켰으면 1인분 단가만 적는다
 - quote: 그 가게 음식에 대한 유튜버의 말을 **자막에 적힌 그대로** 1~2문장(80자 이내) 복사. 고치거나 지어내지 말 것. 적당한 말이 없으면 ""
 - why: 추천 이유 또는 아쉬운 점 한 문장 (30자 이내)
 - detail: 그 가게에 대해 **유튜버가 실제로 한 말만** 근거로 채운다. 말하지 않은 항목은 "" 또는 [] — 추측·일반론 금지
@@ -98,7 +98,7 @@ _PROMPT_BODY = """다음은 유튜브 영상의 제목, 설명, 자막입니다.
     - 나쁜 예: "김치와 고기 모두 훌륭한, 어머님 정성이 담긴 소중한 집" / "진짜 미친 집이라며 찐맛집 5선 중 첫 번째로 꼽음"
   - dishes: 이 영상에서 **실제로 먹은** 메뉴만(말만 하고 안 먹은 것 제외), 최대 5개. comment는 맛 평가 30자 이내, 가장 맛있다고 한 메뉴 하나만 best=true, ts는 그 메뉴를 먹는 자막 시각
   - pros / cons: 각 최대 4개, 항목당 20자 이내. 메뉴 comment와 같은 말 반복 금지
-  - price·wait·hours·parking·reserve·solo_ok: 화면 칩에 들어가므로 **20자 이내로 짧게**. price는 숫자와 "원"이 있는 대표 메뉴 가격 하나(예: "피자 L 29,000원"), 숫자 없으면 "". wait는 유튜버가 실제로 기다린 정도(예: "2시간 가까이", "20~25분", "바로 입장", "오픈 전 12팀")
+  - price·wait·hours·parking·reserve·solo_ok: 화면 칩에 들어가므로 **20자 이내로 짧게**. price는 숫자와 "원"이 있는 대표 메뉴의 메뉴판 가격 하나(예: "피자 L 29,000원"), 숫자 없으면 "". 먹은 총액·합계·N명 계산 금액은 넣지 않는다. wait는 유튜버가 실제로 기다린 정도(예: "2시간 가까이", "20~25분", "바로 입장", "오픈 전 12팀")
   - taste: 맛 키워드 3개 이내(예: "짭짤, 불맛"). portion·spicy_salty·vibe·service·revisit·good_for·value: 각 40자 이내
   - tips: 주문 팁·먹는 법 등 최대 3개, 항목당 40자 이내
 - 맛집 영상이 아닌 경우(노래, 브이로그, 회의, 이벤트 홍보 등) 빈 배열 반환
@@ -142,6 +142,31 @@ def _txt(v, n: int) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
+# 먹은 총액·합계·여러 명 계산 금액. 가격 칸에 들어가면 손님이 1인 가격으로 오해한다(12/6 꽃돌이네 110만 원 항의)
+_TOTAL = re.compile(r"총|합계|합쳐|다 해서|도합|계산|결제|영수증|나왔|넘게|넘음|[2-9]명|명이서|둘이|셋이|넷이|일행|전 메뉴")
+
+
+def strip_totals(price: str) -> str:
+    """가격 문구에서 총액 조각을 뺀다. 괄호 안 총액 → 괄호째, 그다음 괄호 밖 쉼표·슬래시로 나눈 조각 단위.
+    천 단위 쉼표(15,000)와 괄호 안 쉼표는 나누지 않는다. 뺄 게 없으면 원문 그대로 돌려준다."""
+    src = price or ""
+    t = re.sub(r"\s*[(（][^()（）]*[)）]", lambda m: "" if _TOTAL.search(m.group(0)) else m.group(0), src)
+    parts, buf, depth = [], "", 0
+    for i, ch in enumerate(t):
+        if ch in "(（": depth += 1
+        elif ch in ")）": depth = max(0, depth - 1)
+        if depth == 0 and (ch in "，;" or ch == "/" or (ch == "," and not t[i + 1:i + 2].isdigit())):
+            parts.append(buf); buf = ""
+        else:
+            buf += ch
+    parts.append(buf)
+    parts = [x.strip() for x in parts if x.strip()]
+    keep = [x for x in parts if not _TOTAL.search(x)]
+    if t == src and len(keep) == len(parts):
+        return src
+    return ", ".join(keep)
+
+
 def clean_detail(d) -> dict | None:
     """상세 요약을 화면 규칙(빈말 제거·길이·개수 상한)에 맞게 다듬는다. 남는 게 없으면 None."""
     if not isinstance(d, dict):
@@ -149,6 +174,7 @@ def clean_detail(d) -> dict | None:
     out: dict = {k: _txt(d.get(k), n) for k, n in DETAIL_TEXT.items()}
     if out["recommend"] not in RECOMMEND:
         out["recommend"] = ""
+    out["price"] = strip_totals(out["price"])
     if out["price"] and not re.search(r"\d", out["price"]):
         out["price"] = ""
     for k, (cnt, n) in DETAIL_LIST.items():
@@ -226,6 +252,7 @@ def extract_restaurants(
         rest["quote"] = verify_quote(rest.get("quote", ""), plain_text)
         for k in ("menu", "price", "why"):
             rest[k] = (rest.get(k) or "").strip()
+        rest["price"] = strip_totals(rest["price"])
         rest["detail"] = clean_detail(rest.get("detail"))
         out.append(rest)
     return out, usage
