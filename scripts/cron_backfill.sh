@@ -1,7 +1,7 @@
 #!/bin/bash
 # NULL transcript 자동 수집 + DB 업로드 (cron용)
-SELF="/Users/ram/programming/vibecoding/youtubeScript/scripts/cron_backfill.sh"
-cd /Users/ram/programming/vibecoding/youtubeScript
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+cd "$(dirname "$0")/.."
 mkdir -p rawdata/transcripts
 
 LOG="rawdata/transcripts/_cron_auto.log"

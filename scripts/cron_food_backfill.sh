@@ -1,8 +1,8 @@
 #!/bin/bash
 # 먹방 8채널 6년치(2190일) 자막 백필 — 매시 :50. 한 번에 다 받지 않고 회차마다 채널당 5개씩 나눠 받는다.
 # 이미 받은 영상은 건너뛰므로 회차마다 이어서 받고, 남은 영상이 0이 되면 마커를 만들고 그 뒤로는 바로 끝난다.
-SELF="/Users/ram/programming/vibecoding/youtubeScript/scripts/cron_food_backfill.sh"
-cd /Users/ram/programming/vibecoding/youtubeScript
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+cd "$(dirname "$0")/.."
 mkdir -p rawdata/transcripts
 
 LOG="rawdata/transcripts/_food_backfill.log"

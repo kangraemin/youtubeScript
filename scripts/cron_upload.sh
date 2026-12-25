@@ -2,8 +2,8 @@
 # rawdata → DB upsert + duration_sec 채우기. 크롤과 독립 스케줄(매시 :40).
 # 크롤 락(.crawl.lock)과는 별개의 락을 쓴다 — upload는 Playwright를 띄우지 않으므로
 # 크롤과 동시에 돌아도 되고, 크롤이 몇 시간 걸려도 인질로 잡히지 않아야 한다.
-SELF="/Users/ram/programming/vibecoding/youtubeScript/scripts/cron_upload.sh"
-cd /Users/ram/programming/vibecoding/youtubeScript
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+cd "$(dirname "$0")/.."
 mkdir -p rawdata/transcripts
 
 LOG=rawdata/transcripts/_cron_upload.log

@@ -1,7 +1,7 @@
 #!/bin/bash
 # 6년치 먹방 자막을 몰아서 받는다: cron_food_backfill.sh를 채널당 FOOD_CAP개씩 반복하고,
 # 받을 때마다 drain_mukmap.sh로 맛집을 뽑는다. 완료 마커가 생기거나, 연속 2회 새로 받은 게 0이면(차단 의심) 멈춘다.
-cd /Users/ram/programming/vibecoding/youtubeScript
+cd "$(dirname "$0")/.."
 LOG="rawdata/transcripts/_food_backfill.log"
 DONE="rawdata/transcripts/.food_backfill_done"
 export FOOD_CAP="${FOOD_CAP:-30}" FOOD_MAX_MINUTES="${FOOD_MAX_MINUTES:-50}"

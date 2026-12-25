@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
-SELF="/Users/ram/programming/vibecoding/youtubeScript/run-crawl.sh"
-cd /Users/ram/programming/vibecoding/youtubeScript
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+cd "$(dirname "$0")"
 mkdir -p rawdata/transcripts
 
 # run-crawl과 cron_backfill은 둘 다 Playwright를 띄운다. 중첩되면 소켓이 고갈돼

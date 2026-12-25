@@ -7,7 +7,7 @@ export const meta = {
   ],
 }
 
-const ROOT = '/Users/ram/programming/vibecoding/youtubeScript'
+const ROOT = args?.root ?? '.'  // 레포 루트. 다른 곳에서 돌릴 땐 args.root 로 넘긴다
 
 const MAX_FANOUT = args?.fanout ?? 12  // 라운드당 동시 에이전트 수 상한
 const PER_AGENT = args?.perAgent ?? 4  // 에이전트 1명이 처리할 영상 수

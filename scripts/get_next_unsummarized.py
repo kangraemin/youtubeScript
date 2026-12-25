@@ -34,20 +34,25 @@ def _env(name: str) -> str:
     v = os.environ.get(name)
     if v:
         return v
-    # youtubeScript .env.local 우선, 그다음 tax-watcher (PAT가 거기 있음)
-    env_paths = [
-        os.path.join(PROJECT_ROOT, ".env.local"),
-        "/Users/ram/programming/vibecoding/tax-watcher/.env",
-        os.path.expanduser("~/.claude/.env"),
-    ]
-    for p in env_paths:
-        if not os.path.isfile(p):
-            continue
-        with open(p, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line.startswith(f"{name}="):
-                    return line.split("=", 1)[1].strip().strip('"').strip("'")
+    # .env.local 우선, 그다음 EXTRA_ENV_FILE(환경변수나 .env.local 에 적은 다른 env 파일), ~/.claude/.env
+    local = os.path.join(PROJECT_ROOT, ".env.local")
+    extra = os.environ.get("EXTRA_ENV_FILE") or _read_env(local, "EXTRA_ENV_FILE")
+    for p in (local, extra, "~/.claude/.env"):
+        v = _read_env(p, name)
+        if v:
+            return v
+    return ""
+
+
+def _read_env(path: str, name: str) -> str:
+    p = os.path.expanduser(path)
+    if not os.path.isfile(p):
+        return ""
+    with open(p, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line.startswith(f"{name}="):
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
     return ""
 
 

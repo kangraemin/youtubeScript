@@ -3,8 +3,13 @@
 # 번역 스크립트는 웹 레포(mukmap/scripts/translate_i18n.py)에 있다. 먹맵 번역 키(MUKMAP_ANTHROPIC_API_KEY, ~/.claude/.env)가 있으면
 # --api(Sonnet API, 회차당 MUKMAP_TRANSLATE_BUDGET 달러 상한)로, 없으면 claude -p(구독)로 번역한다. 이미 번역된 영상은 건너뛴다.
 # 번역된 게 있으면 핀 묶음 파일을 언어마다 새로 써 두고 캐시를 비운다(mukmap/scripts/publish_pins.sh).
-MUKMAP_DIR="${MUKMAP_DIR:-/Users/ram/programming/vibecoding/mukmap}"
+MUKMAP_DIR="${MUKMAP_DIR:-$(cd "$(dirname "$0")/../.." && pwd)/mukmap}"
 MAX="${MUKMAP_TRANSLATE_MAX:-30}"
+# CLAUDE_P_MAX=100: 한 회차의 claude -p 상한. 깨진 6개 묶음을 한 편씩 다시 하면 영상당 최대 7/6회라 85개까지 받는다.
+# 남은 영상은 번역이 비어 있으므로 다음 회차가 이어서 한다
+CLAUDE_P_MAX=100
+LIMIT=$((CLAUDE_P_MAX * 6 / 7))
+if [ "$MAX" -gt "$LIMIT" ]; then MAX=$LIMIT; fi
 BUDGET="${MUKMAP_TRANSLATE_BUDGET:-1}"
 
 # 손으로 돌리는 전체 번역이 살아 있으면 같은 영상을 두 번 번역하게 되므로 이번 회차는 넘긴다
