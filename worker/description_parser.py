@@ -6,6 +6,7 @@
 import logging
 import re
 import time
+from urllib.parse import unquote, unquote_plus
 
 import requests
 
@@ -58,4 +59,38 @@ def parse_description_places(description: str) -> list[dict]:
             continue
         out.append(info)
         time.sleep(0.25)
+    return out
+
+
+GOOGLE_MAP = re.compile(r"https?://(?:maps\.app\.goo\.gl/[A-Za-z0-9_-]+|goo\.gl/maps/[A-Za-z0-9_-]+|(?:www\.)?google\.[a-z.]+/maps/place/[^\s)]+)")
+
+
+def _google_point(url: str) -> dict | None:
+    """구글 지도 가게 주소(.../maps/place/이름/@..!3d위도!4d경도)에서 이름과 좌표를 꺼낸다."""
+    url = unquote(url)
+    m = re.search(r"/maps/place/([^/@]+)", url)
+    c = re.search(r"!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)", url)
+    if not m or not c:
+        return None
+    return {"name": unquote_plus(m.group(1)), "lat": float(c.group(1)), "lng": float(c.group(2))}
+
+
+def parse_description_points(description: str) -> list[dict]:
+    """설명란의 구글 지도 링크 → [{name, lat, lng}]. 유튜버가 직접 단 위치라 이름 검색보다 정확하다."""
+    out = []
+    for link in dict.fromkeys(GOOGLE_MAP.findall(description or "")):
+        point = _google_point(link)
+        for _ in range(4):
+            if point or not link:
+                break
+            try:
+                r = requests.get(link, allow_redirects=False, timeout=5, headers=UA)
+            except requests.RequestException as e:
+                logger.warning("google map resolve failed %s: %s", link, e)
+                break
+            link = r.headers.get("location")
+            point = _google_point(link) if link else None
+        if point:
+            out.append(point)
+        time.sleep(0.1)
     return out

@@ -34,8 +34,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from chain_blacklist import is_chain  # noqa: E402
 from d1_client import now_iso  # noqa: E402
 from closure_check import get_place_status  # noqa: E402
-from description_parser import parse_description_places  # noqa: E402
-from naver_search import _extract_region, name_similar, search_restaurant  # noqa: E402
+from description_parser import parse_description_places, parse_description_points  # noqa: E402
+from kakao_map import search_near  # noqa: E402
+from naver_search import _extract_region, is_overseas_hint, name_close, name_similar, search_restaurant  # noqa: E402
 from restaurant_extractor import PROMPT_VERSION, ExtractBlocked, ExtractError, extract_restaurants  # noqa: E402
 from skip_logger import log_skipped  # noqa: E402
 from transcript_fetcher import fetch_transcript  # noqa: E402
@@ -297,6 +298,8 @@ def process_video(db, video: dict, stats: dict) -> list[dict]:
 
     # 설명란 naver.me 링크 = 유튜버가 직접 적은 가게 → 이름이 맞으면 그 플레이스 정보를 쓴다(확신 high)
     desc_places = parse_description_places(video.get("description", ""))
+    # 구글 지도 링크는 좌표만 준다 → 그 자리에서 같은 이름을 찾고, 먼 지점은 버린다
+    desc_points = parse_description_points(video.get("description", ""))
     old_rest_ids = drop_old_rows(db, vid)
 
     for rest in restaurants:
@@ -306,11 +309,19 @@ def process_video(db, video: dict, stats: dict) -> list[dict]:
             stats["skipped"] += 1
             continue
         place = next((p for p in desc_places if name_similar(name, p.get("name", ""))), None)
+        point = next((p for p in desc_points if name_close(name, p["name"])), None)
+        if not place and point:
+            hit = next((h for h in search_near(name, point["lat"], point["lng"]) or [] if name_close(name, h["name"])), None)
+            place = hit and {**hit, "naver_place_id": None}
         if place:
             place = {**place, "region": None}
             confident = True
+        elif is_overseas_hint(rest.get("address_hint", "")):
+            log_skipped(video, rest, reason="overseas")
+            stats["skipped"] += 1
+            continue
         else:
-            loc = search_restaurant(name, rest.get("address_hint", ""))
+            loc = search_restaurant(name, rest.get("address_hint", ""), (point["lat"], point["lng"]) if point else None)
             stats["naver_calls"] += 1
             if not loc or loc.get("lat") is None:
                 # 지역검색에 안 나온다 = 폐업했거나 이름이 틀렸다 → 저장하지 않는다

@@ -23,7 +23,9 @@ from datetime import datetime, timezone
 from typing import Literal
 
 import requests
+from dotenv import load_dotenv
 
+load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env.local"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 logger = logging.getLogger(__name__)
@@ -96,52 +98,105 @@ def _squash(s: str) -> str:
     return re.sub(r"\s+", "", s or "")
 
 
-def _status_by_search(name: str, address: str, search) -> str:
-    """place_id 없는 가게: 지역검색 결과에 같은 주소가 있으면 open.
+def _is_overseas(address: str, region: str | None = None) -> bool:
+    """일본 등 해외 가게. 네이버·카카오에 안 나오는 게 당연하므로 폐업으로 보면 안 된다."""
+    return region == "일본" or bool(re.search(r"〒|^일본|[\u3041-\u3096\u30a1-\u30fa]", address or ""))
 
-    "주소 앞 두 단어 + 이름"과 "이름"으로 두 번 찾아도 없을 때만 closed. 검색이 둘 다 비면(API 오류일 수도) unknown.
+
+def _same_store(name: str, address: str, lat, lng, item: dict) -> bool:
+    """검색 결과가 같은 가게인지. 주소 글자가 같거나, 이름이 비슷하고 300m 안이면 같다.
+
+    주소 글자만 비교하면 "서울"/"서울특별시", 층 표기, 새 도로명 차이로 영업 중인 가게가 폐업이 된다(2026-12: 437곳 중 395곳 오판).
     """
+    from kakao_map import km
+    from naver_search import name_close
+
+    found = item.get("roadAddress") or item.get("address") or ""
+    if found and _squash(found) == _squash(address):
+        return True
+    if lat is None or lng is None or not name_close(name, item.get("title") or ""):
+        return False
+    try:
+        return km(lat, lng, int(item["mapy"]) / 1e7, int(item["mapx"]) / 1e7) <= 0.3
+    except (KeyError, ValueError, TypeError):
+        return False
+
+
+def _status_by_search(name: str, address: str, search, lat=None, lng=None, near=None) -> str:
+    """place_id 없는 가게: 네이버와 카카오 둘 다에 없을 때만 closed.
+
+    네이버는 "주소 앞 두 단어 + 이름"과 "이름"으로 두 번 찾는다. 검색이 다 비거나(API 오류일 수도)
+    카카오를 못 물어봤거나 좌표가 없으면 unknown으로 두고 닫지 않는다.
+    """
+    from kakao_map import search_near
+    from naver_search import name_close
+
     prefix = " ".join(address.split()[:2])
     seen_any = False
     for query in (f"{prefix} {name}".strip(), name):
         items = search(query)
         seen_any = seen_any or bool(items)
-        if any(_squash(it.get("roadAddress") or it.get("address")) == _squash(address) for it in items):
+        if any(_same_store(name, address, lat, lng, it) for it in items):
             return "open"
-    return "closed" if seen_any else "unknown"
+    if not seen_any or lat is None or lng is None:
+        return "unknown"
+    hits = (near or search_near)(name, lat, lng)
+    if hits is None:
+        return "unknown"
+    return "open" if any(name_close(name, h["name"]) for h in hits) else "closed"
+
+
+# 한 번에 이보다 많이 닫히면 가게가 아니라 검사가 고장 난 것이다 → 아무것도 닫지 않는다
+MAX_CLOSE_MIN, MAX_CLOSE_RATE = 20, 0.03
+
+
+def too_many_closed(closed: int, checked: int) -> bool:
+    return closed > max(MAX_CLOSE_MIN, checked * MAX_CLOSE_RATE)
 
 
 def recheck_all(limit: int = 0) -> dict:
-    """저장된 보이는 가게를 다시 확인해 폐업이면 is_visible=false, closed_at=지금으로 둔다.
+    """저장된 보이는 국내 가게를 다시 확인해 폐업이면 is_visible=false, closed_at=지금으로 둔다.
 
-    place_id가 있으면 플레이스 페이지로, 없으면 공식 지역검색에서 같은 도로명 주소가 나오는지로 본다.
+    place_id가 있으면 플레이스 페이지로, 없으면 네이버·카카오 검색으로 본다. 닫기는 끝까지 확인한 뒤 한꺼번에 한다.
     """
     from d1_client import get_d1, now_iso
     from naver_search import _search_candidates
 
     db = get_d1()
-    q = (db.table("restaurants").select("id,name,address,naver_place_id")
+    q = (db.table("restaurants").select("id,name,address,region,lat,lng,naver_place_id")
          .eq("is_visible", True).order("closed_checked_at", desc=False, nullsfirst=True))
     rows = (q.limit(limit) if limit else q).execute().data or []
     now = now_iso()
-    stats = {"checked": 0, "closed": 0, "unknown": 0}
+    stats = {"checked": 0, "closed": 0, "unknown": 0, "overseas": 0}
+    closing = []
     for row in rows:
+        address = row.get("address") or ""
+        if _is_overseas(address, row.get("region")):
+            stats["overseas"] += 1
+            continue
         if row.get("naver_place_id"):
             status = get_place_status(row["naver_place_id"])
         else:
-            status = _status_by_search(row["name"], row.get("address") or "", _search_candidates)
+            status = _status_by_search(row["name"], address, _search_candidates, row.get("lat"), row.get("lng"))
         stats["checked"] += 1
-        upd = {"closed_checked_at": now}
         if status == "closed":
-            # 지도·목록에서는 빼고, 먹맵 상세 주소는 404 대신 폐업 안내를 보여 준다(closed_at)
-            upd["is_visible"] = False
-            upd["closed_at"] = now
-            stats["closed"] += 1
-            logger.info("폐업 처리: %s (%s)", row["name"], row["address"])
-        elif status == "unknown":
+            closing.append(row)
+            continue
+        if status == "unknown":
             stats["unknown"] += 1
-        db.table("restaurants").update(upd).eq("id", row["id"]).execute()
+        db.table("restaurants").update({"closed_checked_at": now}).eq("id", row["id"]).execute()
         time.sleep(0.3)
+    if too_many_closed(len(closing), stats["checked"]):
+        stats["stopped"] = len(closing)
+        logger.error("폐업 후보 %d곳/%d곳은 너무 많아 아무것도 닫지 않음: %s", len(closing), stats["checked"],
+                     ", ".join(f"{r['id']} {r['name']}" for r in closing[:30]))
+        return stats
+    for row in closing:
+        # 지도·목록에서는 빼고, 먹맵 상세 주소는 404 대신 폐업 안내를 보여 준다(closed_at)
+        db.table("restaurants").update({"closed_checked_at": now, "is_visible": False, "closed_at": now}
+                                       ).eq("id", row["id"]).execute()
+        stats["closed"] += 1
+        logger.info("폐업 처리: %s (%s)", row["name"], row.get("address"))
     return stats
 
 
@@ -155,7 +210,10 @@ def main():
     if args.place:
         print(json.dumps(fetch_place(args.place), ensure_ascii=False))
     elif args.recheck_all:
-        print(json.dumps(recheck_all(args.limit), ensure_ascii=False))
+        stats = recheck_all(args.limit)
+        print(json.dumps(stats, ensure_ascii=False))
+        if "stopped" in stats:
+            sys.exit(1)
     else:
         p.print_help()
 

@@ -15,6 +15,7 @@ class Q:
     def __init__(self, db, table): self.db, self.table, self.f, self.op, self.body = db, table, {}, "select", None
     def select(self, *a): return self
     def limit(self, *a): return self
+    def order(self, *a, **k): return self
     def eq(self, k, v): self.f[k] = v; return self
     def is_(self, k, v): self.f[k] = None; return self
     def insert(self, b): self.op, self.body = "insert", b; return self

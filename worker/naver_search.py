@@ -269,46 +269,74 @@ def _confident(name: str, found: str, address: str, regions: list[str], hint: st
     return not street or street in address
 
 
-def search_restaurant(name: str, address_hint: str = "") -> dict | None:
-    """Search for a restaurant using 3-stage query fallback + region filter.
+# 해외 단서. 국내 지도에서 찾으면 이름만 같은 엉뚱한 국내 가게에 붙는다(워싱턴 잉걸 → 서울, 후쿠오카 마코토 → 강남)
+# 첫 단어가 나라·도시 이름일 때만 해외로 본다. 아무 데나 찾으면 "이태원 인도 식당"·"파리바게뜨 옆"이 해외가 된다
+_OVERSEAS_WORDS = frozenset(
+    "일본 도쿄 오사카 오사카성 교토 후쿠오카 나고야 삿포로 고베 히로시마 오키나와 홋카이도 도쿠시마 마쓰야마 다카마쓰 요코하마 나라현"
+    " 미국 뉴욕 워싱턴 로스앤젤레스 LA 하와이 캐나다 호주 시드니 영국 런던 프랑스 독일 이탈리아 스페인 튀르키예 터키 이스탄불"
+    " 중국 상하이 베이징 홍콩 마카오 대만 타이베이 타이난 가오슝 태국 방콕 치앙마이 베트남 하노이 호치민 다낭 필리핀 마닐라"
+    " 말레이시아 쿠알라룸푸르 싱가포르 인도네시아 인도 뉴델리 몽골 울란바토르 우즈베키스탄 타슈켄트 카자흐스탄".split())
 
-    1) `{hint} {name}` → 2) `{name}` → 3) `{name} 맛집` 순으로 시도.
-    각 결과에서 hint의 지역 키워드가 주소에 포함된 것만 채택.
-    한 단계에서 지역 일치 후보가 없으면 다음 쿼리로 이동.
+
+def is_overseas_hint(hint: str | None) -> bool:
+    """위치 단서가 해외인지. 첫 단어가 해외 나라·도시거나 일본어 가나가 있으면 해외(일본어로 적은 서울·부산은 국내)."""
+    hint = (hint or "").strip()
+    if not hint or _extract_region(hint):
+        return False
+    word = re.split(r"[\s,/(]+", hint)[0]
+    if word in _OVERSEAS_WORDS or re.sub(r"(시|현|주)$", "", word) in _OVERSEAS_WORDS:
+        return True
+    return bool(re.search(r"[\u3041-\u3096\u30a1-\u30fa]", hint)) and not re.search(r"ソウル|プサン|釜山|韓国", hint)
+
+
+NEAR_KM = 1.0  # 유튜버가 단 지도 링크에서 이보다 멀면 다른 지점이다
+
+
+def search_restaurant(name: str, address_hint: str = "", near: tuple[float, float] | None = None) -> dict | None:
+    """`{hint} {name}` → `{name}` → `{name} 맛집` 순으로 찾아 확신 있는(high) 결과를 돌려준다.
+
+    앞 단계가 low면 멈추지 않고 다음 단계를 더 본다. 끝까지 high가 없으면 처음 나온 low를 준다(숨김·검수용).
+    near는 영상 설명란 지도 링크의 (위도, 경도). 있으면 1km 밖 결과는 버린다.
+    해외 단서면 찾지 않는다.
 
     Returns dict(name, confidence, address, lat, lng, region, naver_place_id) or None.
     """
-    regions = _hint_regions(address_hint)
-    queries = []
-    if address_hint:
-        queries.append(f"{address_hint} {name}")
-    queries.append(name)
-    queries.append(f"{name} 맛집")
+    from kakao_map import km
 
+    if is_overseas_hint(address_hint):
+        return None
+    regions = _hint_regions(address_hint)
+    queries = [f"{address_hint} {name}"] if address_hint else []
+    queries += [name, f"{name} 맛집"]
+
+    first_low = None
     for query in queries:
-        items = _search_candidates(query)
+        items = []
+        for it in _search_candidates(query):
+            try:
+                it["_lat"], it["_lng"] = int(it["mapy"]) / 10_000_000, int(it["mapx"]) / 10_000_000
+            except (ValueError, KeyError, TypeError):
+                it["_lat"] = it["_lng"] = None
+            if near and (it["_lat"] is None or km(*near, it["_lat"], it["_lng"]) > NEAR_KM):
+                continue
+            items.append(it)
         item, region_score = _pick_best(items, regions, address_hint)
         if not item:
             continue
-        try:
-            lat = int(item["mapy"]) / 10_000_000
-            lng = int(item["mapx"]) / 10_000_000
-        except (ValueError, KeyError):
-            lat, lng = None, None
-        road_address = item.get("roadAddress", "")
-        address = road_address or item.get("address", "")
-        region = _extract_region(address)
+        address = item.get("roadAddress") or item.get("address", "")
         found_name = _strip_html(item.get("title", name))
         # 지역 힌트가 주소와 맞고 이름도 비슷해야 high. 나머지는 관리자 검수(is_visible=false)로 보낸다
-        confidence = "high" if _confident(name, found_name, address, regions, address_hint, region_score) else "low"
-        return {
+        high = _confident(name, found_name, address, regions, address_hint, region_score)
+        loc = {
             "name": found_name,
-            "confidence": confidence,
+            "confidence": "high" if high else "low",
             "address": address,
-            "lat": lat,
-            "lng": lng,
-            "region": region,
+            "lat": item["_lat"],
+            "lng": item["_lng"],
+            "region": _extract_region(address),
             "naver_place_id": None,
         }
-
-    return None
+        if high:
+            return loc
+        first_low = first_low or loc
+    return first_low
